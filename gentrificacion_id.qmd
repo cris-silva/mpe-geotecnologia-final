@@ -1,0 +1,354 @@
+---
+title: "Geotecnología - Trabajo final"
+author: "Cristian Silva"
+format: html
+editor: visual
+---
+
+## Introducción
+
+## Objetivo
+
+## Análisis
+
+### Preparación del entorno
+
+```{r}
+library(tidyverse)
+library(janitor)
+library(sf)
+library(sfhotspot)
+library(tmap)
+```
+
+### Limpieza y procesamiento de datos
+
+#### Colonias
+
+Leer la capa de colonias (obtenida desde las [Colonias del Instituto Electoral de la Ciudad de México (2022) publicadas en el Portal de Datos de la CDMX](https://datos.cdmx.gob.mx/dataset/colonias-del-iecm-2022)):
+
+```{r}
+# Leer la capa de colonias
+colonias <- 
+  st_read("datos/colonias_iecm_2022/colonias_iecm2022_.shp") %>% 
+  clean_names() # Limpiar los nombres de las columnas
+```
+
+Visualizar el formato y estructura de la capa:
+
+```{r}
+colonias %>% glimpse()
+```
+
+Filtrar las colonias de la alcaldía Cuauhtémoc:
+
+```{r}
+cuh_colonias <- 
+  colonias %>% 
+  filter(demarcacio == "CUAUHTEMOC")
+```
+
+Visualizar las colonias en un mapa interactivo:
+
+```{r}
+# Cambiar a visualización interactiva
+tmap_mode("view")
+
+# Visualizar
+cuh_colonias %>% 
+  qtm(title = "Colonias de la Alcaldía Cuauhtémoc")
+```
+
+#### Catastro
+
+Leer los capas de catastro de la Alcaldía Cuauhtémoc (obtenidos desde el [Sistema de Información Geográfica de la CDMX](https://sig.cdmx.gob.mx/datos/descarga#dic_datos_cat)):
+
+```{r}
+# Cuauhtémoc:
+cuh_catastro_poligonos <- st_read("datos/catastro2021_CUAUHTEMOC/catastro2021_CUAUHTEMOC.shp")
+
+# Datos:
+cuh_catastro_datos <- read_csv("datos/catastro2021_CUAUHTEMOC.csv.zip")
+```
+
+Revisar la estructura y formato de la capa de polígonos:
+
+```{r}
+# Información de la capa de polígonos
+cuh_catastro_poligonos %>% glimpse()
+```
+
+Revisar la estructura de la tabla de datos:
+
+```{r}
+# Estructura de los datos
+cuh_catastro_datos %>% glimpse()
+```
+
+Unir los datos a la capa de polígonos usando el campo `fid`: y convertir su proyección a WGS-84 para compatibilidad con el mapa web interactivo en el que se visualizarán:
+
+```{r}
+# Unir datos a polígonos:
+cuh_catastro <- 
+  cuh_catastro_poligonos %>% 
+  mutate(fid = as.numeric(fid)) %>% # Convertir el fid de la capa a numérico para cruzar
+  left_join(cuh_catastro_datos,
+            by = "fid") %>%
+  st_transform(crs = 4326) %>% # Transformar la proyección a WGS-84
+  glimpse()
+```
+
+Obtener los centroides para después obtener el valor promedio de uso de suelo (`valor_suelo`) por colonia, cruzando con las colonias del IECM.
+
+```{r}
+# Obtener centroides de los polígonos
+cuh_catastro_centroides <-
+  cuh_catastro %>% 
+  select(fid, valor_suelo) %>% 
+  st_make_valid() %>% # Corregir un error de geometría en la capa
+  st_centroid()
+```
+
+Visualizar los centroides del catastro en un mapa:
+
+```{r}
+# Visualizar centroides
+cuh_catastro_centroides %>% 
+  qtm(size = 0.1)
+```
+
+#### Alcaldías
+
+Leer la capa de alcaldías de la CDMX (obtenida del [Marco Geoestadístico de INEGI](https://www.inegi.org.mx/temas/mg/)):
+
+```{r}
+# Leer capa de alcaldías
+cdmx_alcaldias <-
+  st_read("datos/inegi_alcaldias_cdmx.gpkg") %>% 
+  glimpse()
+```
+
+Visualizar en un mapa:
+
+```{r}
+cdmx_alcaldias %>% qtm(title = "Alcaldías de la CDMX")
+```
+
+Filtrar la alcaldía Cuauhtémoc y sus vecindades:
+
+```{r}
+# Filtrar el límite de CUH
+cuh_alcaldia <-
+  cdmx_alcaldias %>% 
+  filter(id_municipio == 9015)
+
+# Crear un búfer de 100 metros
+cuh_buffer <-
+  cuh_alcaldia %>% 
+  st_buffer(dist = 100)
+
+# Filtrar los vecinos de CUH (que tocan el búfer)
+cuh_vecinos <-
+  cdmx_alcaldias %>% 
+  st_filter(cuh_buffer, .predicate = st_intersects)
+
+# Unir el límite de CUH y sus vecinos
+cuh_y_vecinos <-
+  bind_rows(cuh_alcaldia,
+            cuh_vecinos)
+
+# Visualizar la capa:
+cuh_y_vecinos %>% qtm(title = "Alcadía Cuauhtémoc y sus vecinos")
+```
+
+#### Incidencia delictiva (carpetas de investigación)
+
+Leer y visualizar la estructura de los datos de las carpetas de investigación y convertir en capa geográfica de puntos:
+
+```{r}
+# Leer datos de incidencia delictiva
+cdmx_incidencia_delictiva <-
+  read_csv("datos/carpetasFGJ_acumulado_2025_01.csv.zip") %>% 
+  st_as_sf(coords = c("longitud", "latitud"),
+           crs = 4326,
+           na.fail = FALSE) %>% 
+  glimpse()
+```
+
+Verificar el rango de fechas disponibles:
+
+```{r}
+# Rango de fechas disponibles
+cdmx_incidencia_delictiva %>% 
+  pull(fecha_hecho) %>% 
+  range(na.rm = TRUE)
+```
+
+Filtrar los delitos de alto impacto para dos años que se tienen completos (2023 y 2024) para la alcaldía Cuauhtémoc y sus vecindades:
+
+```{r}
+# Filtrar los datos a usar
+cuh_incidencia_ai <-
+  cdmx_incidencia_delictiva %>% 
+  filter(categoria_delito != "DELITO DE BAJO IMPACTO",
+         year(fecha_hecho) %>% between(2023, 2024)) %>% 
+  st_filter(cuh_y_vecinos, .predicate = st_intersects)
+
+# Visualizar en un mapa
+cuh_incidencia_ai %>% qtm(title = "Delitos de alto impacto CUH y vecinas (2023-2024)",
+                          size = 0.1)
+```
+
+Construir hotspots de incidencia de alto impacto para cada año para hacer la comparación, usando un tamaño de celda de 200 m para mayor resolución, empezando con 2023:
+
+```{r}
+# Construir el hostpot de 2023
+cuh_ai_hs_2023 <-
+  cuh_incidencia_ai %>% 
+  filter(year(fecha_hecho) == 2023) %>% 
+  st_transform(crs = 6372) %>% # Convertir a Mexico ITRF2008 / LCC para el cálculo
+  hotspot_kde(cell_size = 200)
+
+# Visualizar el hotspot de 2023
+cuh_ai_hs_2023 %>% qtm(fill = "kde",
+                       fill_alpha = 0.5,
+                       col_alpha = 0,
+                       title = "Hotspot KDE de delitos de alto impacto, 2023",
+                       basemaps = "CartoDB.Positron")
+```
+
+Repetir para construir el hotspot de 2024:
+
+```{r}
+# Construir el hostpot de 2024
+cuh_ai_hs_2024 <-
+  cuh_incidencia_ai %>% 
+  filter(year(fecha_hecho) == 2024) %>% 
+  st_transform(crs = 6372) %>% # Convertir a Mexico ITRF2008 / LCC para el cálculo
+  hotspot_kde(cell_size = 200)
+
+# Visualizar el hotspot de 2023
+cuh_ai_hs_2023 %>% qtm(fill = "kde",
+                       fill_alpha = 0.5,
+                       col_alpha = 0,
+                       title = "Hotspot KDE de delitos de alto impacto, 2024",
+                       basemaps = "CartoDB.Positron")
+```
+
+Haciendo la comparación de estos mapas, se puede observar el desplazamiento de la incidencia delictiva en Cuauhtémoc y sus alcaldías vecinas.
+
+### Valor del suelo promedio por colonia
+
+Cruzar los valores de uso de suelo del catastro (centroides) con las colonias y obtener los promedios por colonia del IECM:
+
+```{r}
+# Unir espacialmente, agrupar y obtener los promedios
+cuh_valor_suelo_prom <-
+  cuh_catastro_centroides %>%  
+  st_join(cuh_colonias) %>% 
+  st_drop_geometry() %>% # Eliminar la geometría para convertir en tabla
+  group_by(ut) %>% 
+  summarize(valor_suelo_prom = mean(valor_suelo, na.rm = TRUE)) %>% 
+  ungroup() %>% 
+  arrange(desc(valor_suelo_prom))
+
+# Visualizar por promeidos por colonia
+cuh_valor_suelo_prom
+```
+
+Revisar los estadísticos básicos:
+
+```{r}
+cuh_valor_suelo_prom %>% summary()
+```
+
+Revisar la distribución de valor de suelo en CUH por colonia:
+
+```{r}
+# Histograma de valor de suelo por colonia
+cuh_valor_suelo_prom %>% 
+  ggplot(aes(x = valor_suelo_prom)) +
+  geom_histogram()+
+  labs(title = "Distribución de valor del suelo promedio por colonia en CUH",
+       x = "Valor de suelo promedio",
+       y = "Colonias")
+```
+
+Las colonias de Cuauhtémoc con mayor valor de suelo promedio (en el cuarto cuartil) son:
+
+```{r}
+cuh_valor_suelo_prom %>% 
+  filter(valor_suelo_prom > quantile(.$valor_suelo_prom, probs = 0.75))
+```
+
+Agregar el valor de suelo promedio a la capa de colonias:
+
+```{r}
+# Unir valor promedio a colonias
+cuh_colonias_vsp <-
+  cuh_colonias %>% 
+  left_join(cuh_valor_suelo_prom, by = "ut") %>% 
+  select(alcaldia = demarcacio,
+         colonia = ut,
+         valor_suelo_prom) %>% 
+  glimpse()
+```
+
+Visualizar los valores de suelo por colonia en un mapa:
+
+```{r}
+cuh_colonias_vsp %>% 
+  qtm(fill = "valor_suelo_prom",
+      title = "Valor del suelo promedio, Colonias de Cuauhtémoc",
+      basemaps = "CartoDB.Positron")
+
+cuh_colonias_vsp %>% 
+  tm_shape() +
+  tm_polygons(fill = "valor_suelo_prom",
+              fill.scale = tm_scale_intervals(style = "jenks",          
+                                              n = 5,                     
+                                              values = "brewer.greens"),
+              fill.legend = tm_legend(title = "Valor de suelo promedio (MXN)")) +
+  tm_basemap("CartoDB.Positron") +
+  tm_title("Valor promedio de suelo, Colonias de Cuauhtémoc")
+```
+
+### Mapa interactivo combinado
+
+Visualizar en un mapa con todas las capas construidas:
+
+```{r}
+mapa_combinado <-
+  tm_shape(cuh_ai_hs_2023) +
+  tm_polygons(fill = "kde",
+              fill_alpha = 0.25,
+              fill.scale = tm_scale_intervals(values = "bu_rd"),
+              fill.legend = tm_legend(title = "Incidencia A.I., 2023"),
+              col_alpha = 0,
+              group = "Delitos A.I., 2023") +
+  tm_shape(cuh_ai_hs_2024) +
+  tm_polygons(fill = "kde",
+              fill_alpha = 0.25,
+              fill.scale = tm_scale_intervals(values = "bu_rd"),
+              fill.legend = tm_legend(title = "Incidencia A.I., 2024"),
+              col_alpha = 0,
+              group = "Delitos A.I., 2024") +
+  tm_shape(cuh_colonias_vsp) +
+  tm_polygons(fill = "valor_suelo_prom",
+              fill_alpha = 0.5,
+              fill.scale = tm_scale_intervals(style = "jenks",          
+                                              n = 5,                     
+                                              values = "brewer.greens"),
+              fill.legend = tm_legend(title = "Valor de suelo promedio (MXN)"),
+              group = "Valor de suelo promedio (colonia)") +
+  tm_basemap("CartoDB.Positron") +
+  tm_title("Colonias de Cuauhtémoc: Valor de suelo y desplazamiento de la incidencia delictiva de alto impacto 2023-2024")
+
+mapa_combinado
+```
+
+Guardar el mapa en un archivo HTML:
+
+```{r}
+mapa_combinado %>% tmap_save("mapa_combinado_cuh.html")
+```
